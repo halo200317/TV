@@ -99,7 +99,27 @@ jobs:
             leanback) TASKS="assembleLeanbackRelease" ;;
             *)        TASKS="assembleMobileRelease assembleLeanbackRelease" ;;
           esac
-          ./gradlew $TASKS --stacktrace
+          set -o pipefail
+          if ! ./gradlew $TASKS --stacktrace 2>&1 | tee tv-build.log; then
+            {
+              echo "## ❌ TV 编译失败，关键错误："
+              echo '```'
+              grep -nE "^e: |error:|ERROR:|FAILED|Could not|cannot find symbol|package .* does not exist" tv-build.log | grep -vE "^[0-9]+:[[:space:]]+at " | head -60
+              echo
+              awk '/What went wrong/{f=1} /\* Try:/{f=0} f' tv-build.log | head -60
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            awk '/What went wrong/{f=1;getline;getline;print;exit}' tv-build.log | sed 's/^/::error::/'
+            exit 1
+          fi
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: tv-build.log
+          if-no-files-found: ignore
 
       - name: List APKs
         run: find app/build/outputs -name "*.apk" -exec ls -lh {} \;
