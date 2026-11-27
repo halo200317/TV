@@ -9,13 +9,25 @@ on:
         default: "all"
         type: choice
         options: [all, mobile, leanback]
+      media_ref:
+        description: "FongMi/media 播放器库分支"
+        required: true
+        default: "release-1.11.0-fongmi"
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
+
+      # TV 依赖作者魔改的 ExoPlayer / mpv 播放器库（lib-*.aar），这些文件没有提交到 TV 仓库，
+      # 需要从 FongMi/media 源码编译出来。
+      - uses: actions/checkout@v5
+        with:
+          repository: FongMi/media
+          ref: ${{ inputs.media_ref }}
+          path: media-src
 
       - uses: actions/setup-java@v5
         with:
@@ -24,12 +36,31 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # 使用 GitHub 服务器预装的 Android SDK，并接受许可
-      - name: Install patchelf & accept SDK licenses
+      - name: Install patchelf, SDK licenses, NDK & CMake
         run: |
           sudo apt-get update && sudo apt-get install -y patchelf
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          NDK=$(grep '^android.ndk.version=' media-src/libraries/decoder_ffmpeg/src/main/resources/META-INF/androidx.media3.decoder.ffmpeg/native-dependencies.properties | cut -d= -f2)
+          echo "NDK version: $NDK"
+          "$SDKM" "ndk;$NDK" "cmake;3.22.1" > /dev/null
+
+      - name: Build player libraries (FongMi/media)
+        working-directory: media-src
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          MODULES="common container database datasource datasource-okhttp datasource-rtmp decoder decoder-ffmpeg decoder-mpegh effect exoplayer exoplayer-dash exoplayer-hls exoplayer-rtsp exoplayer-smoothstreaming extractor mpvplayer session ui ui-danmaku"
+          TASKS=""
+          for m in $MODULES; do TASKS="$TASKS :lib-$m:assembleRelease"; done
+          ./gradlew $TASKS --stacktrace
+          mkdir -p ../app/libs
+          for m in $MODULES; do
+            f=$(find libraries -path "*/build/outputs/aar/lib-$m-release.aar" | head -1)
+            if [ -z "$f" ]; then echo "::error::missing lib-$m-release.aar"; exit 1; fi
+            cp -v "$f" ../app/libs/
+          done
+          ls -lh ../app/libs
 
       # 签名：如果在仓库 Secrets 里设置了 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS，
       # 就用你自己的固定签名（以后可以覆盖升级）；否则临时生成一个。
@@ -56,8 +87,9 @@ jobs:
             echo "storePassword=$PASS"
           } > local.properties
 
-      - name: Build
+      - name: Build TV
         run: |
+          rm -rf media-src
           chmod +x gradlew
           case "${{ inputs.flavor }}" in
             mobile)   TASKS="assembleMobileRelease" ;;
