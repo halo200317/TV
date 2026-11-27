@@ -34,7 +34,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
 
       - name: Install patchelf, SDK licenses, NDK & CMake
         run: |
@@ -55,10 +55,13 @@ jobs:
           for m in $MODULES; do TASKS="$TASKS :lib-$m:assembleRelease"; done
           ./gradlew $TASKS --stacktrace
           mkdir -p ../app/libs
+          echo "== all release AARs =="
+          find . -name "*-release.aar" -not -path "./.git/*"
           for m in $MODULES; do
-            f=$(find libraries -path "*/build/outputs/aar/lib-$m-release.aar" | head -1)
+            f=$(find . -name "lib-$m-release.aar" -not -path "./.git/*" | head -1)
+            [ -z "$f" ] && f=$(find . -path "*/${m//-/_}/*" -name "*-release.aar" -not -path "./.git/*" | head -1)
             if [ -z "$f" ]; then echo "::error::missing lib-$m-release.aar"; exit 1; fi
-            cp -v "$f" ../app/libs/
+            cp -v "$f" "../app/libs/lib-$m-release.aar"
           done
           ls -lh ../app/libs
 
