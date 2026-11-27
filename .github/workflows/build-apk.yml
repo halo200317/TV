@@ -41,7 +41,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.10"
 
@@ -106,10 +106,19 @@ jobs:
           rm -rf media-src
           chmod +x gradlew
           case "${{ inputs.flavor }}" in
-            mobile)   TASKS="assembleMobileRelease" ;;
-            leanback) TASKS="assembleLeanbackRelease" ;;
-            *)        TASKS="assembleMobileRelease assembleLeanbackRelease" ;;
+            mobile)   PAT="Mobile" ;;
+            leanback) PAT="Leanback" ;;
+            *)        PAT="Mobile|Leanback" ;;
           esac
+          # 自动查找可用的 release 打包任务（不同版本的分类方式不一样）
+          ALL=$(./gradlew -q :app:tasks --all --no-configuration-cache | grep -oE "^assemble($PAT)[A-Za-z0-9_]*Release\b" | sort -u)
+          echo "Available: $ALL"
+          # 优先用不带 ABI 的聚合任务；没有的话就用全部 ABI 任务
+          TASKS=$(echo "$ALL" | grep -E "^assemble($PAT)Release$" || true)
+          [ -z "$TASKS" ] && TASKS="$ALL"
+          if [ -z "$TASKS" ]; then echo "::error::no assemble release task found"; exit 1; fi
+          TASKS=$(echo $TASKS)
+          echo "Running: $TASKS"
           set -o pipefail
           if ! ./gradlew $TASKS --stacktrace 2>&1 | tee tv-build.log; then
             {
@@ -126,7 +135,7 @@ jobs:
 
       - name: Upload build log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: build-log
           path: tv-build.log
@@ -135,7 +144,7 @@ jobs:
       - name: List APKs
         run: find app/build/outputs -name "*.apk" -exec ls -lh {} \;
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: TV-apk
           path: app/build/outputs/**/*.apk
