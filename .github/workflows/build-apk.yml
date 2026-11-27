@@ -172,6 +172,17 @@ jobs:
                "builder.addAndroidSubtitleOptions(App.get(), buildSubtitleOptions());"),
           ])
 
+          # 5) MediaItem.Builder has no setDecode() in the public library (decode is set on the player).
+          patch("player/media/MediaItemFactory.java", [
+              ("return buildUpon(spec).setDecode(decode).build();", "return buildUpon(spec).build();"),
+          ])
+
+          # 6) PlayerView has no hideDebugView(); emulate it with toggleDebugView().
+          patch("ui/activity/PlaybackActivity.java", [
+              ("        getPlayerView().hideDebugView();\n",
+               "        if (getPlayerView().isDebugViewVisible()) getPlayerView().toggleDebugView();\n"),
+          ])
+
           if failed:
               print("::warning::Some patches did not apply:")
               for f in failed:
