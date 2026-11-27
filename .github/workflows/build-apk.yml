@@ -9,6 +9,10 @@ on:
         default: "all"
         type: choice
         options: [all, mobile, leanback]
+      tv_ref:
+        description: "TV 源码版本（默认 v5.5.6，这是能和公开播放器库配套编译的最新版）"
+        required: true
+        default: "2efe2a8008f3288a34f323334248b2e21e820251"
       media_ref:
         description: "FongMi/media 播放器库分支"
         required: true
@@ -20,6 +24,9 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tv_ref }}
+          fetch-depth: 0
 
       # TV 依赖作者魔改的 ExoPlayer / mpv 播放器库（lib-*.aar），这些文件没有提交到 TV 仓库，
       # 需要从 FongMi/media 源码编译出来。
@@ -33,6 +40,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
 
       - uses: gradle/actions/setup-gradle@v5
 
