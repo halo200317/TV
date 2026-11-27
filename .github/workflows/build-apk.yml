@@ -15,19 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
-
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Install patchelf
-        run: sudo apt-get update && sudo apt-get install -y patchelf
+      # 使用 GitHub 服务器预装的 Android SDK，并接受许可
+      - name: Install patchelf & accept SDK licenses
+        run: |
+          sudo apt-get update && sudo apt-get install -y patchelf
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       # 签名：如果在仓库 Secrets 里设置了 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS，
       # 就用你自己的固定签名（以后可以覆盖升级）；否则临时生成一个。
@@ -48,7 +50,7 @@ jobs:
               -storepass "$PASS" -keypass "$PASS" -dname "CN=TV, O=Self, C=CN"
           fi
           {
-            echo "sdk.dir=$ANDROID_SDK_ROOT"
+            echo "sdk.dir=$ANDROID_HOME"
             echo "storeFile=release.jks"
             echo "keyAlias=$ALIAS"
             echo "storePassword=$PASS"
