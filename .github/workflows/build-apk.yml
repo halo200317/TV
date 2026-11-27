@@ -76,6 +76,110 @@ jobs:
           done
           ls -lh ../app/libs
 
+      # 让 TV v5.5.6 的源码适配公开版播放器库（API 有改名/删除）
+      - name: Patch TV source for public media library
+        run: |
+          cat > /tmp/patch_tv.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """Patch TV v5.5.6 sources so they compile against the public FongMi/media library."""
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+          base = root / "app/src/main/java/com/fongmi/android/tv"
+          failed = []
+
+
+          def patch(rel, pairs):
+              p = base / rel
+              if not p.exists():
+                  print(f"skip (missing): {rel}")
+                  return
+              s = p.read_text(encoding="utf-8")
+              for old, new in pairs:
+                  if isinstance(old, re.Pattern):
+                      s2, n = old.subn(new, s)
+                  else:
+                      n = s.count(old)
+                      s2 = s.replace(old, new)
+                  if n == 0:
+                      failed.append(f"{rel}: {old if isinstance(old, str) else old.pattern}")
+                  s = s2
+              p.write_text(s, encoding="utf-8")
+              print(f"patched: {rel}")
+
+
+          # 1) HDMV DTS flag no longer exists in the public extractor library.
+          patch("player/exo/MediaSourceFactory.java", [
+              ("import static androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS;\n", ""),
+              (".setTsExtractorFlags(FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)", ""),
+          ])
+
+          # 2) Renderer factory options removed from the public library.
+          patch("player/exo/ExoUtil.java", [
+              ("factory.setFfmpegAudioPrefer(audioPrefer).setFfmpegVideoPrefer(videoPrefer).setEnableDecoderFallback(true).setEnableDv7HevcFallback(PlayerSetting.isDv7HevcFallback()).setExtensionRendererMode(renderMode)",
+               "factory.setEnableDecoderFallback(true).setExtensionRendererMode(renderMode)"),
+          ])
+
+          # 3) SubtitleView no longer has add/sub/getPosition/TextSize helpers.
+          patch("ui/dialog/SubtitleDialog.java", [
+              ("""        subtitleView.addPosition(0.005f);
+                  PlayerSetting.putSubtitlePosition(subtitleView.getPosition());""",
+               """        float position = PlayerSetting.getSubtitlePosition() + 0.005f;
+                  PlayerSetting.putSubtitlePosition(position);
+                  subtitleView.setBottomPosition(position);"""),
+              ("""        subtitleView.subPosition(0.005f);
+                  PlayerSetting.putSubtitlePosition(subtitleView.getPosition());""",
+               """        float position = PlayerSetting.getSubtitlePosition() - 0.005f;
+                  PlayerSetting.putSubtitlePosition(position);
+                  subtitleView.setBottomPosition(position);"""),
+              ("""        subtitleView.addTextSize(0.002f);
+                  PlayerSetting.putSubtitleTextSize(subtitleView.getTextSize());""",
+               """        float size = (PlayerSetting.getSubtitleTextSize() == 0 ? SubtitleView.DEFAULT_TEXT_SIZE_FRACTION : PlayerSetting.getSubtitleTextSize()) + 0.002f;
+                  PlayerSetting.putSubtitleTextSize(size);
+                  subtitleView.setFractionalTextSize(size);"""),
+              ("""        subtitleView.subTextSize(0.002f);
+                  PlayerSetting.putSubtitleTextSize(subtitleView.getTextSize());""",
+               """        float size = Math.max(0.01f, (PlayerSetting.getSubtitleTextSize() == 0 ? SubtitleView.DEFAULT_TEXT_SIZE_FRACTION : PlayerSetting.getSubtitleTextSize()) - 0.002f);
+                  PlayerSetting.putSubtitleTextSize(size);
+                  subtitleView.setFractionalTextSize(size);"""),
+              ("        subtitleView.reset();\n",
+               "        subtitleView.setBottomPosition(0f);\n        subtitleView.setUserDefaultTextSize();\n"),
+          ])
+
+          # 4) mpv player config API changed (option objects instead of loose parameters).
+          patch("player/mpv/MpvUtil.java", [
+              ("import androidx.media3.mpvplayer.MpvPlayerConfig;\n",
+               "import androidx.media3.mpvplayer.MpvAndroidOptions;\nimport androidx.media3.mpvplayer.MpvPlayerConfig;\nimport androidx.media3.mpvplayer.MpvSubtitleOptions;\n"),
+              (".setHlsHttpPersistent(false)", ""),
+              ("builder.addPostInitStringOption(", "builder.addPreInitStringOption("),
+              ("MpvPlayerConfig.VIDEO_OUTPUT_GPU_NEXT", '"gpu-next"'),
+              (".addAndroidDefaults(getVideoOutputDriver(), cacheDir)",
+               ".addAndroidDefaults(new MpvAndroidOptions.Builder().setShaderCacheDirectory(cacheDir).setGpuNextEnabled(PlayerSetting.isMpvGpuNext()).setVulkanEnabled(PlayerSetting.isMpvVulkan()).build())"),
+              ("        if (!PlayerSetting.isMpvVulkan()) return;\n", "        if (true) return;\n"),
+              ("builder.addDiskCacheOptions(Path.mpvCache(), PreloadSetting.getPreloadTimeSeconds(), PreloadSetting.getPreloadSizeMb());",
+               "builder.addDiskCacheOptions(Path.mpvCache(), PreloadSetting.getPreloadTimeSeconds());"),
+              ("player.setSubtitleOptions(buildSubtitleConfig());", "player.setSubtitleOptions(buildSubtitleOptions());"),
+              (re.compile(r"    private static MpvPlayerConfig buildSubtitleConfig\(\) \{.*?\n    \}\n", re.S),
+               """    private static MpvSubtitleOptions buildSubtitleOptions() {
+                  MpvSubtitleOptions.Builder builder = new MpvSubtitleOptions.Builder().setPosition(getSubtitlePosition()).setScale(getSubtitleScale());
+                  if (PlayerSetting.isCaption()) builder.setSystemCaptionStyle();
+                  return builder.build();
+              }
+          """),
+              ("builder.addAndroidSubtitleOptions(App.get(), PlayerSetting.isCaption(), getSubtitlePosition(), getSubtitleScale());",
+               "builder.addAndroidSubtitleOptions(App.get(), buildSubtitleOptions());"),
+          ])
+
+          if failed:
+              print("::warning::Some patches did not apply:")
+              for f in failed:
+                  print("  - " + f)
+          print("done")
+          PYEOF
+          python3 /tmp/patch_tv.py .
+
       # 签名：如果在仓库 Secrets 里设置了 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS，
       # 就用你自己的固定签名（以后可以覆盖升级）；否则临时生成一个。
       - name: Prepare signing key & local.properties
