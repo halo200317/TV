@@ -14,9 +14,9 @@ on:
         required: true
         default: "2efe2a8008f3288a34f323334248b2e21e820251"
       media_ref:
-        description: "FongMi/media 播放器库分支"
+        description: "FongMi/media 播放器库版本（固定提交，原 release-1.11.0-fongmi 分支已被作者删除）"
         required: true
-        default: "release-1.11.0-fongmi"
+        default: "3c2cbe8ac742c2fe15eff52f03eeb3b1b648848d"
 
 jobs:
   build:
