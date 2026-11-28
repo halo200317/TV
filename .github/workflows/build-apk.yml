@@ -59,6 +59,97 @@ jobs:
       - name: Build player libraries (FongMi/media)
         working-directory: media-src
         run: |
+          # 增强去广告：按配置里的 ads 域名/关键词删除 m3u8 广告片段
+          cat > /tmp/patch_media.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """Add rule-based (domain / keyword / regex) ad-segment removal to FongMi/media HlsAdsParser."""
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+          p = root / "libraries/exoplayer_hls/src/main/java/androidx/media3/exoplayer/hls/playlist/HlsAdsParser.java"
+          s = p.read_text(encoding="utf-8")
+
+          if "removeByRules" in s:
+              print("already patched")
+              sys.exit(0)
+
+          s = s.replace("import java.util.Set;\n", "import java.util.Set;\nimport java.util.regex.Pattern;\n", 1)
+
+          fields_anchor = "  public static String process(String m3u8) {\n"
+          assert fields_anchor in s, "process() not found"
+          new_members = '''  // ---- Rule-based filtering (added) ----
+            private static final List<String> DEFAULT_RULES = Collections.singletonList("adjump");
+            private static volatile List<String> rules = DEFAULT_RULES;
+            private static volatile List<Pattern> patterns = Collections.emptyList();
+
+            /** Sets extra ad rules (domains, keywords or regular expressions) from the app config. */
+            public static void setRules(List<String> list) {
+              List<String> newRules = new ArrayList<>(DEFAULT_RULES);
+              List<Pattern> newPatterns = new ArrayList<>();
+              if (list != null) {
+                for (String rule : list) {
+                  if (rule == null) continue;
+                  rule = rule.trim();
+                  if (rule.isEmpty()) continue;
+                  newRules.add(rule);
+                  if (looksLikeRegex(rule)) {
+                    try {
+                      newPatterns.add(Pattern.compile(rule));
+                    } catch (RuntimeException ignored) {
+                      // Not a valid regex, plain substring matching still applies.
+                    }
+                  }
+                }
+              }
+              rules = newRules;
+              patterns = newPatterns;
+            }
+
+            private static boolean looksLikeRegex(String rule) {
+              for (char c : "*+?[]()|\\\\^$".toCharArray()) {
+                if (rule.indexOf(c) >= 0) return true;
+              }
+              return false;
+            }
+
+            private static boolean matchesRule(String segment) {
+              for (String rule : rules) {
+                if (segment.contains(rule)) return true;
+              }
+              for (Pattern pattern : patterns) {
+                if (pattern.matcher(segment).find()) return true;
+              }
+              return false;
+            }
+
+            private static String removeByRules(String m3u8) {
+              if (TextUtils.isEmpty(m3u8) || !m3u8.contains(TAG_ENDLIST) || !m3u8.contains(TAG_DURATION)) {
+                return m3u8;
+              }
+              String[] lines = Util.split(m3u8, "\\\\r?\\\\n");
+              Set<Integer> adSegmentIndexes = new HashSet<>();
+              int segmentIndex = 0;
+              for (String line : lines) {
+                String trimmedLine = line.trim();
+                if (!isSegmentLine(trimmedLine)) continue;
+                if (matchesRule(trimmedLine)) adSegmentIndexes.add(segmentIndex);
+                segmentIndex++;
+              }
+              if (adSegmentIndexes.isEmpty() || adSegmentIndexes.size() >= segmentIndex) {
+                return m3u8;
+              }
+              Log.d(TAG, "規則命中 " + adSegmentIndexes.size() + " 個廣告片段。");
+              return rebuildM3u8(lines, adSegmentIndexes, m3u8.length());
+            }
+            // ---- End of added code ----
+
+          '''
+          s = s.replace(fields_anchor, new_members + fields_anchor + "    m3u8 = removeByRules(m3u8);\n", 1)
+          p.write_text(s, encoding="utf-8")
+          print("patched HlsAdsParser")
+          PYEOF
+          python3 /tmp/patch_media.py .
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
           MODULES="common container database datasource datasource-okhttp datasource-rtmp decoder decoder-ffmpeg decoder-mpegh effect exoplayer exoplayer-dash exoplayer-hls exoplayer-rtsp exoplayer-smoothstreaming extractor mpvplayer session ui ui-danmaku"
@@ -181,6 +272,14 @@ jobs:
           patch("ui/activity/PlaybackActivity.java", [
               ("        getPlayerView().hideDebugView();\n",
                "        if (getPlayerView().isDebugViewVisible()) getPlayerView().toggleDebugView();\n"),
+          ])
+
+          # 7) Pass config "ads" rules (domains / keywords / regex) to the HLS ad filter before each playback.
+          patch("player/media/MediaItemFactory.java", [
+              ("import androidx.media3.common.MediaItem;\n",
+               "import androidx.media3.common.MediaItem;\nimport androidx.media3.exoplayer.hls.playlist.HlsAdsParser;\n\nimport com.fongmi.android.tv.api.config.RuleConfig;\n"),
+              ("        return new MediaItem.Builder().setUri(spec.getUri())",
+               "        HlsAdsParser.setRules(RuleConfig.get().getAds());\n        return new MediaItem.Builder().setUri(spec.getUri())"),
           ])
 
           if failed:
